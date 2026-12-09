@@ -1,0 +1,47 @@
+# AI pipeline — see README.md.
+#
+# One job runs every AI action, on the default branch. What it does depends on how the
+# pipeline started:
+#   - GitLab webhook → pipeline trigger (issue, merge request and comment events), with the
+#     event in TRIGGER_PAYLOAD: issue moved to ai-ready → implement, MR opened/updated →
+#     review, "ai-fix" comment → fix. The AI never merges; a person does.
+#   - pipeline schedule or "Run pipeline" with AI_FLOW = agent | review | fix | deps
+# The logic lives in the toolkit repo (AI_PIPELINE_REPO), cloned at AI_PIPELINE_REF, and is
+# maintained there.
+
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "trigger"
+    - if: $AI_FLOW && ($CI_PIPELINE_SOURCE == "schedule" || $CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api")
+    # When the project gets its own build/test jobs, add rules for push and merge request pipelines here.
+
+stages:
+  - ai
+
+variables:
+  AI_PIPELINE_REPO: "elvischepin-gitlab/ai-pipeline-mcp" # group/project path of the toolkit repo
+  AI_PIPELINE_REF: "main" # pin a tag (e.g. v2.0.0) once it's stable
+  AI_CLAUDE_CODE_VERSION: "2.1.304"
+  AI_MODEL: "claude-haiku-5-5"
+
+ai:
+  stage: ai
+  image: node:24
+  resource_group: ai-pipeline # one AI job at a time; later events wait their turn
+  timeout: 30m
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+  variables:
+    GIT_DEPTH: "0"
+    AI_PIPELINE_HOME: /tmp/ai-pipeline
+  script:
+    - git clone --quiet --depth 1 --branch "$AI_PIPELINE_REF" "https://gitlab-ci-token:${CI_JOB_TOKEN}@${CI_SERVER_HOST}/${AI_PIPELINE_REPO}.git" "$AI_PIPELINE_HOME"
+    - node "$AI_PIPELINE_HOME/bin/ai-pipeline.js" dispatch
+  # What Claude read and did in each run, for checking afterwards. Contains code and issue text,
+  # so only project members can download it.
+  artifacts:
+    when: always
+    expire_in: 30 days
+    access: developer
+    paths:
+      - .ai-pipeline/transcripts/
